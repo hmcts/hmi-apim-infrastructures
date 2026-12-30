@@ -45,54 +45,46 @@
                 -->
                 <set-variable name="cathAiStart" value="@(DateTime.UtcNow)" />
                 <include-fragment fragment-id="hmi-cath-ai-auth-token-generation" />
+                <!-- mode="copy" sends the buffered original body (JSON or multipart flat file) with its headers, including Content-Type and every x-* header. -->
+                <send-request mode="copy" response-variable-name="cathAiResponse" timeout="10" ignore-error="true">
+                    <set-url>https://#cftHost#/cath/publication</set-url>
+                    <set-method>POST</set-method>
+                    <set-header name="Host" exists-action="override">
+                        <value>#cftHost#</value>
+                    </set-header>
+                    <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
+                    <set-header name="Ocp-Apim-Trace" exists-action="delete" />
+                    <set-header name="Authorization" exists-action="override">
+                        <value>@((string)context.Variables["cathAiAuthToken"])</value>
+                    </set-header>
+                    <set-header name="x-provenance" exists-action="override">
+                        <value>@(context.Request.Headers.GetValueOrDefault("Source-System","unknown"))</value>
+                    </set-header>
+                </send-request>
+                <set-variable name="cathAiStatusCode" value="@{
+                    var response = context.Variables.GetValueOrDefault<IResponse>("cathAiResponse");
+                    return response == null ? 0 : response.StatusCode;
+                }" />
                 <choose>
-                    <when condition="@(context.Variables.GetValueOrDefault<string>("cathAiAuthToken", "") != "")">
-                        <!-- mode="copy" sends the buffered original body (JSON or multipart flat file) with its headers, including Content-Type and every x-* header. -->
-                        <send-request mode="copy" response-variable-name="cathAiResponse" timeout="10" ignore-error="true">
-                            <set-url>https://#cftHost#/cath/publication</set-url>
-                            <set-method>POST</set-method>
-                            <set-header name="Host" exists-action="override">
-                                <value>#cftHost#</value>
-                            </set-header>
-                            <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
-                            <set-header name="Ocp-Apim-Trace" exists-action="delete" />
-                            <set-header name="Authorization" exists-action="override">
-                                <value>@((string)context.Variables["cathAiAuthToken"])</value>
-                            </set-header>
-                            <set-header name="x-provenance" exists-action="override">
-                                <value>@(context.Request.Headers.GetValueOrDefault("Source-System","unknown"))</value>
-                            </set-header>
-                        </send-request>
-                        <set-variable name="cathAiStatusCode" value="@{
-                            var response = context.Variables.GetValueOrDefault<IResponse>("cathAiResponse");
-                            return response == null ? 0 : response.StatusCode;
-                        }" />
-                        <choose>
-                            <when condition="@((int)context.Variables["cathAiStatusCode"] == 401 || (int)context.Variables["cathAiStatusCode"] == 403)">
-                                <cache-remove-value key="cathAiAuth" />
-                            </when>
-                        </choose>
-                        <set-variable name="cathAiFailureReason" value="@{
-                            var status = (int)context.Variables["cathAiStatusCode"];
-                            if (status == 0) {
-                                return "Timed out or could not connect";
-                            }
-                            if (status >= 200 && status < 300) {
-                                return "";
-                            }
-                            try {
-                                var body = ((IResponse)context.Variables["cathAiResponse"]).Body.As<string>();
-                                return "Returned " + status + ": " + (body.Length > 500 ? body.Substring(0, 500) : body);
-                            } catch (Exception) {
-                                return "Returned " + status;
-                            }
-                        }" />
+                    <when condition="@((int)context.Variables["cathAiStatusCode"] == 401 || (int)context.Variables["cathAiStatusCode"] == 403)">
+                        <cache-remove-value key="cathAiAuth" />
                     </when>
-                    <otherwise>
-                        <set-variable name="cathAiStatusCode" value="@(0)" />
-                        <set-variable name="cathAiFailureReason" value="@("Not sent, no token: " + context.Variables.GetValueOrDefault<string>("cathAiAuthError", "unknown"))" />
-                    </otherwise>
                 </choose>
+                <set-variable name="cathAiFailureReason" value="@{
+                    var status = (int)context.Variables["cathAiStatusCode"];
+                    if (status == 0) {
+                        return "Timed out or could not connect";
+                    }
+                    if (status >= 200 && status < 300) {
+                        return "";
+                    }
+                    try {
+                        var body = ((IResponse)context.Variables["cathAiResponse"]).Body.As<string>();
+                        return "Returned " + status + ": " + (body.Length > 500 ? body.Substring(0, 500) : body);
+                    } catch (Exception) {
+                        return "Returned " + status;
+                    }
+                }" />
                 <set-variable name="cathAiDurationMs" value="@((int)(DateTime.UtcNow - (DateTime)context.Variables["cathAiStart"]).TotalMilliseconds)" />
                 <choose>
                     <when condition="@((string)context.Variables["cathAiFailureReason"] == "")">
