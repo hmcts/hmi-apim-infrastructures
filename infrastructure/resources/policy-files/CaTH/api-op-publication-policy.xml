@@ -5,14 +5,49 @@
             <when condition="@(context.Request.Headers.GetValueOrDefault("Destination-System","") == "PIH")">
                 <!--
                     Dual-send to CaTH AI (PUB-3371). Non-prod only: prod uses CaTH/prod/.
-                    PIP stays the system of record. Whatever CaTH AI does, HMI gets PIP's response,
-                    so every call here ignores errors and the result is only traced to App Insights.
+                    PIP gets the request first. CaTH AI is called in outbound, after PIP has responded.
+                    Reading the body with preserveContent buffers it, so it can be sent again in outbound.
+                -->
+                <set-variable name="cathAiDualSend" value="@(true)" />
+                <set-variable name="cathAiBodyLength" value="@(context.Request.Body != null ? context.Request.Body.As<byte[]>(preserveContent: true).Length : 0)" />
+                <set-header name="Host" exists-action="override">
+                    <value>#pihHost#</value>
+                </set-header>
+                <include-fragment fragment-id="hmi-cath-auth-token-generation" />
+                <set-header name="Authorization" exists-action="override">
+                    <value>@((String)context.Variables["pihAuthToken"])</value>
+                </set-header>
+                <set-header name="x-provenance" exists-action="override">
+                    <value>@(context.Request.Headers.GetValueOrDefault("Source-System","unknown"))</value>
+                </set-header>
+                <rewrite-uri template="/" copy-unmatched-params="true" />
+                <set-backend-service base-url="https://127.0.0.1/pip/data-management/publication" />
+            </when>
+            <when condition="@(context.Request.Headers.GetValueOrDefault("Destination-System","") == "MOCK")">
+                <mock-response status-code="201" content-type="application/json" />
+            </when>
+            <otherwise>
+                <include-fragment fragment-id="hmi-invalid-destination-response" />
+            </otherwise>
+        </choose>
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+        <choose>
+            <when condition="@(context.Variables.GetValueOrDefault<bool>("cathAiDualSend", false))">
+                <!--
+                    PIP has responded. Send the same publication to CaTH AI whatever PIP returned.
+                    HMI always gets PIP's response: every call here ignores errors and the result
+                    is only traced to Application Insights.
                 -->
                 <set-variable name="cathAiStart" value="@(DateTime.UtcNow)" />
                 <include-fragment fragment-id="hmi-cath-ai-auth-token-generation" />
                 <choose>
                     <when condition="@(context.Variables.GetValueOrDefault<string>("cathAiAuthToken", "") != "")">
-                        <!-- mode="copy" sends the original body untouched (JSON or multipart flat file) with its headers, including Content-Type and every x-* header. -->
+                        <!-- mode="copy" sends the buffered original body (JSON or multipart flat file) with its headers, including Content-Type and every x-* header. -->
                         <send-request mode="copy" response-variable-name="cathAiResponse" timeout="10" ignore-error="true">
                             <set-url>https://#cftHost#/cath/publication</set-url>
                             <set-method>POST</set-method>
@@ -64,6 +99,7 @@
                         <trace source="hmi-cath-ai-dual-send" severity="information">
                             <message>@("CaTH AI publication succeeded with " + context.Variables["cathAiStatusCode"] + " in " + context.Variables["cathAiDurationMs"] + "ms")</message>
                             <metadata name="transactionIdHMCTS" value="@(context.Request.Headers.GetValueOrDefault("transactionIdHMCTS",""))" />
+                            <metadata name="pipStatusCode" value="@(context.Response.StatusCode.ToString())" />
                             <metadata name="cathAiStatusCode" value="@(context.Variables["cathAiStatusCode"].ToString())" />
                             <metadata name="cathAiDurationMs" value="@(context.Variables["cathAiDurationMs"].ToString())" />
                         </trace>
@@ -72,39 +108,16 @@
                         <trace source="hmi-cath-ai-dual-send" severity="error">
                             <message>@("CaTH AI publication failed after " + context.Variables["cathAiDurationMs"] + "ms: " + context.Variables["cathAiFailureReason"])</message>
                             <metadata name="transactionIdHMCTS" value="@(context.Request.Headers.GetValueOrDefault("transactionIdHMCTS",""))" />
+                            <metadata name="pipStatusCode" value="@(context.Response.StatusCode.ToString())" />
                             <metadata name="cathAiStatusCode" value="@(context.Variables["cathAiStatusCode"].ToString())" />
                             <metadata name="cathAiDurationMs" value="@(context.Variables["cathAiDurationMs"].ToString())" />
                             <metadata name="cathAiFailureReason" value="@((string)context.Variables["cathAiFailureReason"])" />
                         </trace>
                     </otherwise>
                 </choose>
-                <!-- PIP forward, unchanged from before PUB-3371. -->
-                <set-header name="Host" exists-action="override">
-                    <value>#pihHost#</value>
-                </set-header>
-                <include-fragment fragment-id="hmi-cath-auth-token-generation" />
-                <set-header name="Authorization" exists-action="override">
-                    <value>@((String)context.Variables["pihAuthToken"])</value>
-                </set-header>
-                <set-header name="x-provenance" exists-action="override">
-                    <value>@(context.Request.Headers.GetValueOrDefault("Source-System","unknown"))</value>
-                </set-header>
-                <rewrite-uri template="/" copy-unmatched-params="true" />
-                <set-backend-service base-url="https://127.0.0.1/pip/data-management/publication" />
             </when>
-            <when condition="@(context.Request.Headers.GetValueOrDefault("Destination-System","") == "MOCK")">
-                <mock-response status-code="201" content-type="application/json" />
-            </when>
-            <otherwise>
-                <include-fragment fragment-id="hmi-invalid-destination-response" />
-            </otherwise>
         </choose>
-    </inbound>
-    <backend>
-        <base />
-    </backend>
-    <outbound>
-        <base />
+        <!-- PIP 401/403 handling, unchanged from before PUB-3371. -->
         <choose>
             <when condition="@(context.Response.StatusCode == 401 || context.Response.StatusCode == 403)">
                 <cache-remove-value key="pihAuth" />
