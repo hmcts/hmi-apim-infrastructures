@@ -21,6 +21,7 @@ module "apim_apis" {
   api_operations = local.policy_file_template
 
   depends_on = [
-    module.api_mgmt_product
+    module.api_mgmt_product,
+    azurerm_api_management_policy_fragment.cath-ai-auth-token-generation
   ]
 }

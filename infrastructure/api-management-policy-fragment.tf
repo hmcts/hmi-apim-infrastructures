@@ -41,6 +41,17 @@ resource "azurerm_api_management_policy_fragment" "cath-auth-token-generation" {
   "#keyVaultHost#", var.key_vault_host)
 }
 
+# PUB-3371: CaTH AI dual-send. Only the non-prod publication policy includes it; prod uses CaTH/prod/.
+resource "azurerm_api_management_policy_fragment" "cath-ai-auth-token-generation" {
+  count             = local.env == "prod" ? 0 : 1
+  api_management_id = data.azurerm_api_management.sds_apim.id
+  name              = "${var.product}-cath-ai-auth-token-generation"
+  format            = "rawxml"
+  description       = "This fragment contains code to generate the authentication token to communicate with CaTH AI on the CFT APIM"
+  value = replace(file("${path.module}/resources/policy-fragments/cath-ai-auth-token-generation-fragment.xml"),
+  "#keyVaultHost#", var.key_vault_host)
+}
+
 resource "azurerm_api_management_policy_fragment" "snl-auth-token-generation" {
   api_management_id = data.azurerm_api_management.sds_apim.id
   name              = "${var.product}-snl-auth-token-generation"
