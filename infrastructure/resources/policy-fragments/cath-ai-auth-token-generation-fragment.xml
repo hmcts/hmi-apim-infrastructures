@@ -1,0 +1,46 @@
+<fragment>
+    <cache-lookup-value key="cathAiAuth" variable-name="cathAiAuthToken" />
+    <choose>
+        <when condition="@(context.Variables.GetValueOrDefault("cathAiAuthToken", "") == "")">
+            <send-request ignore-error="false" timeout="20" response-variable-name="cathAiClientResponse" mode="new">
+                <set-url>https://#keyVaultHost#/secrets/cath-ai-client-id/?api-version=7.0</set-url>
+                <set-method>GET</set-method>
+                <authentication-managed-identity resource="https://vault.azure.net" />
+            </send-request>
+            <set-variable name="cathAiClient" value="@{
+                                    var secret = ((IResponse)context.Variables["cathAiClientResponse"]).Body.As<JObject>();
+                                    return secret["value"].ToString();
+                                }" />
+            <send-request ignore-error="false" timeout="20" response-variable-name="cathAiSecretResponse" mode="new">
+                <set-url>https://#keyVaultHost#/secrets/cath-ai-client-pwd/?api-version=7.0</set-url>
+                <set-method>GET</set-method>
+                <authentication-managed-identity resource="https://vault.azure.net" />
+            </send-request>
+            <set-variable name="cathAiSecret" value="@{
+                                    var secret = ((IResponse)context.Variables["cathAiSecretResponse"]).Body.As<JObject>();
+                                    return secret["value"].ToString();
+                                }" />
+            <send-request ignore-error="false" timeout="20" response-variable-name="cathAiScopeResponse" mode="new">
+                <set-url>https://#keyVaultHost#/secrets/cath-ai-client-scope/?api-version=7.0</set-url>
+                <set-method>GET</set-method>
+                <authentication-managed-identity resource="https://vault.azure.net" />
+            </send-request>
+            <set-variable name="cathAiScope" value="@{
+                                    var secret = ((IResponse)context.Variables["cathAiScopeResponse"]).Body.As<JObject>();
+                                    return secret["value"].ToString();
+                                }" />
+            <send-request ignore-error="true" timeout="20" response-variable-name="cathAiBearerToken" mode="new">
+                <set-url>https://login.microsoftonline.com/531ff96d-0ae9-462a-8d2d-bec7c0b42082/oauth2/v2.0/token</set-url>
+                <set-method>POST</set-method>
+                <set-header name="Content-Type" exists-action="override">
+                    <value>application/x-www-form-urlencoded</value>
+                </set-header>
+                <set-body>@{
+                    return "client_id=" + (string)context.Variables["cathAiClient"] + "&scope=" + (string)context.Variables["cathAiScope"] + "/.default&client_secret=" + (string)context.Variables["cathAiSecret"] + "&grant_type=client_credentials";
+                    }</set-body>
+            </send-request>
+            <set-variable name="cathAiAuthToken" value="@("Bearer " + (String)((IResponse)context.Variables["cathAiBearerToken"]).Body.As<JObject>()["access_token"])" />
+            <cache-store-value key="cathAiAuth" value="@((String)context.Variables["cathAiAuthToken"])" duration="2700" />
+        </when>
+    </choose>
+</fragment>

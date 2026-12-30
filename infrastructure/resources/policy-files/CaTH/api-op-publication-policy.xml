@@ -3,6 +3,13 @@
         <base />
         <choose>
             <when condition="@(context.Request.Headers.GetValueOrDefault("Destination-System","") == "PIH")">
+                <!--
+                    Dual-send to CaTH AI (PUB-3371). Non-prod only: prod uses CaTH/prod/.
+                    PIP gets the request first. CaTH AI is called in outbound, after PIP has responded.
+                    Reading the body with preserveContent buffers it, so it can be sent again in outbound.
+                -->
+                <set-variable name="cathAiDualSend" value="@(true)" />
+                <set-variable name="cathAiBodyLength" value="@(context.Request.Body != null ? context.Request.Body.As<byte[]>(preserveContent: true).Length : 0)" />
                 <set-header name="Host" exists-action="override">
                     <value>#pihHost#</value>
                 </set-header>
@@ -29,6 +36,80 @@
     </backend>
     <outbound>
         <base />
+        <choose>
+            <when condition="@(context.Variables.GetValueOrDefault<bool>("cathAiDualSend", false))">
+                <!--
+                    PIP has responded. Send the same publication to CaTH AI whatever PIP returned.
+                    HMI always gets PIP's response: every call here ignores errors and the result
+                    is only traced to Application Insights.
+                -->
+                <set-variable name="cathAiStart" value="@(DateTime.UtcNow)" />
+                <include-fragment fragment-id="hmi-cath-ai-auth-token-generation" />
+                <!-- mode="copy" sends the buffered original body (JSON or multipart flat file) with its headers, including Content-Type and every x-* header. -->
+                <send-request mode="copy" response-variable-name="cathAiResponse" timeout="10" ignore-error="true">
+                    <set-url>https://#cftHost#/cath/publication</set-url>
+                    <set-method>POST</set-method>
+                    <set-header name="Host" exists-action="override">
+                        <value>#cftHost#</value>
+                    </set-header>
+                    <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
+                    <set-header name="Ocp-Apim-Trace" exists-action="delete" />
+                    <set-header name="Authorization" exists-action="override">
+                        <value>@((string)context.Variables["cathAiAuthToken"])</value>
+                    </set-header>
+                    <set-header name="x-provenance" exists-action="override">
+                        <value>@(context.Request.Headers.GetValueOrDefault("Source-System","unknown"))</value>
+                    </set-header>
+                </send-request>
+                <set-variable name="cathAiStatusCode" value="@{
+                    var response = context.Variables.GetValueOrDefault<IResponse>("cathAiResponse");
+                    return response == null ? 0 : response.StatusCode;
+                }" />
+                <choose>
+                    <when condition="@((int)context.Variables["cathAiStatusCode"] == 401 || (int)context.Variables["cathAiStatusCode"] == 403)">
+                        <cache-remove-value key="cathAiAuth" />
+                    </when>
+                </choose>
+                <set-variable name="cathAiFailureReason" value="@{
+                    var status = (int)context.Variables["cathAiStatusCode"];
+                    if (status == 0) {
+                        return "Timed out or could not connect";
+                    }
+                    if (status >= 200 && status < 300) {
+                        return "";
+                    }
+                    try {
+                        var body = ((IResponse)context.Variables["cathAiResponse"]).Body.As<string>();
+                        return "Returned " + status + ": " + (body.Length > 500 ? body.Substring(0, 500) : body);
+                    } catch (Exception) {
+                        return "Returned " + status;
+                    }
+                }" />
+                <set-variable name="cathAiDurationMs" value="@((int)(DateTime.UtcNow - (DateTime)context.Variables["cathAiStart"]).TotalMilliseconds)" />
+                <choose>
+                    <when condition="@((string)context.Variables["cathAiFailureReason"] == "")">
+                        <trace source="hmi-cath-ai-dual-send" severity="information">
+                            <message>@("CaTH AI publication succeeded with " + context.Variables["cathAiStatusCode"] + " in " + context.Variables["cathAiDurationMs"] + "ms")</message>
+                            <metadata name="transactionIdHMCTS" value="@(context.Request.Headers.GetValueOrDefault("transactionIdHMCTS",""))" />
+                            <metadata name="pipStatusCode" value="@(context.Response.StatusCode.ToString())" />
+                            <metadata name="cathAiStatusCode" value="@(context.Variables["cathAiStatusCode"].ToString())" />
+                            <metadata name="cathAiDurationMs" value="@(context.Variables["cathAiDurationMs"].ToString())" />
+                        </trace>
+                    </when>
+                    <otherwise>
+                        <trace source="hmi-cath-ai-dual-send" severity="error">
+                            <message>@("CaTH AI publication failed after " + context.Variables["cathAiDurationMs"] + "ms: " + context.Variables["cathAiFailureReason"])</message>
+                            <metadata name="transactionIdHMCTS" value="@(context.Request.Headers.GetValueOrDefault("transactionIdHMCTS",""))" />
+                            <metadata name="pipStatusCode" value="@(context.Response.StatusCode.ToString())" />
+                            <metadata name="cathAiStatusCode" value="@(context.Variables["cathAiStatusCode"].ToString())" />
+                            <metadata name="cathAiDurationMs" value="@(context.Variables["cathAiDurationMs"].ToString())" />
+                            <metadata name="cathAiFailureReason" value="@((string)context.Variables["cathAiFailureReason"])" />
+                        </trace>
+                    </otherwise>
+                </choose>
+            </when>
+        </choose>
+        <!-- PIP 401/403 handling, unchanged from before PUB-3371. -->
         <choose>
             <when condition="@(context.Response.StatusCode == 401 || context.Response.StatusCode == 403)">
                 <cache-remove-value key="pihAuth" />
